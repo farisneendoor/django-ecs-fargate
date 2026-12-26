@@ -1,11 +1,10 @@
-
-name: Django CI/CD
+```yaml
+name: Django CI/CD - AWS ECS
 
 on:
   push:
     branches:
       - main
-
   pull_request:
     branches:
       - main
@@ -13,13 +12,23 @@ on:
 permissions:
   contents: read
 
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_REPOSITORY: django-app
+  ECS_CLUSTER: django-cluster1
+  ECS_SERVICE: django-task-service
+  ECS_TASK_FAMILY: django-task1
+  CONTAINER_NAME: django-container1
+
 jobs:
+
+  # JOB 1: Continuous Integration
   django-check:
     name: Django CI
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source code
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -33,20 +42,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Django system checks
+      - name: Django system check
         run: python manage.py check
 
-      - name: Django tests
+      - name: Run Django tests
         run: python manage.py test
 
+
+  # JOB 2: Docker Build and Amazon ECR Push
   build-and-push:
-    name: Build and Push to ECR
+    name: Build Docker and Push to ECR
     needs: django-check
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
+    outputs:
+      image: ${{ steps.set-image.outputs.image }}
+
     steps:
-      - name: Checkout repository
+      - name: Checkout source code
         uses: actions/checkout@v4
 
       - name: Configure AWS credentials
@@ -54,7 +68,7 @@ jobs:
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ap-southeast-2
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -70,5 +84,83 @@ jobs:
           platforms: linux/arm64
           push: true
           tags: |
-            ${{ steps.login-ecr.outputs.registry }}/django-app:${{ github.sha }}
-            ${{ steps.login-ecr.outputs.registry }}/django-app:latest
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+
+      - name: Set image output
+        id: set-image
+        run: |
+          echo "image=${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+
+  # JOB 3: Continuous Deployment to Amazon ECS
+  deploy-to-ecs:
+    name: Deploy to Amazon ECS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Generate ECS task definition
+        env:
+          IMAGE_URI: ${{ needs.build-and-push.outputs.image }}
+        run: |
+          cat > task-definition.json <<EOF
+          {
+            "family": "${ECS_TASK_FAMILY}",
+            "executionRoleArn": "arn:aws:iam::117409109322:role/ecsTaskExecutionRole",
+            "networkMode": "awsvpc",
+            "containerDefinitions": [
+              {
+                "name": "${CONTAINER_NAME}",
+                "image": "${IMAGE_URI}",
+                "cpu": 0,
+                "essential": true,
+                "portMappings": [
+                  {
+                    "containerPort": 8000,
+                    "hostPort": 8000,
+                    "protocol": "tcp"
+                  }
+                ],
+                "environment": [
+                  {
+                    "name": "ALLOWED_HOSTS",
+                    "value": "*"
+                  }
+                ],
+                "logConfiguration": {
+                  "logDriver": "awslogs",
+                  "options": {
+                    "awslogs-group": "/ecs/django-task1",
+                    "awslogs-region": "${AWS_REGION}",
+                    "awslogs-stream-prefix": "ecs",
+                    "awslogs-create-group": "true"
+                  }
+                }
+              }
+            ],
+            "requiresCompatibilities": ["FARGATE"],
+            "runtimePlatform": {
+              "cpuArchitecture": "ARM64",
+              "operatingSystemFamily": "LINUX"
+            },
+            "cpu": "256",
+            "memory": "512"
+          }
+          EOF
+
+      - name: Deploy to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: task-definition.json
+          service: django-task-service
+          cluster: django-cluster1
+          wait-for-service-stability: true
+```
+
