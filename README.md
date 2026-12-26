@@ -1,4 +1,4 @@
-# Django CI/CD Deployment on AWS ECS Fargate
+# GitHub Actions builds an ARM64 Docker image, pushes it to Amazon ECR, and deploys to an ECS Fargate service running Django with Gunicorn, with logs in CloudWatch.
 
 A DevOps project demonstrating automated deployment of a Django application using Docker, Amazon ECR, Amazon ECS Fargate, and GitHub Actions.
 
