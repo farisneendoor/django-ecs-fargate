@@ -1,4 +1,4 @@
-```yaml
+
 name: Django CI/CD - AWS ECS
 
 on:
